@@ -1,5 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import React, { createContext, Dispatch, ReactNode, useContext, useEffect, useReducer } from 'react';
+import React, { createContext, Dispatch, ReactNode, useContext, useEffect, useReducer, useRef } from 'react';
+import { useAuth } from './AuthContext';
+import { supabase } from './supabase';
 import { Language } from './i18n';
 import { Allergen, AppState, Appointment, Contact, MealPlan, MealSlot, MenuItem } from './types';
 
@@ -21,6 +23,7 @@ const INITIAL: AppState = {
 
 type Action =
   | { type: 'LOAD'; state: Omit<AppState, 'loaded'> }
+  | { type: 'SYNC'; partial: Partial<Pick<AppState, 'mealPlan' | 'appointments' | 'allergies' | 'contacts' | 'language'>> }
   | { type: 'SET_MEAL'; dateKey: string; slot: MealSlot; item: MenuItem }
   | { type: 'CLEAR_SLOT'; dateKey: string; slot: MealSlot }
   | { type: 'CLEAR_WEEK'; dateKeys: string[] }
@@ -36,6 +39,9 @@ function reducer(state: AppState, action: Action): AppState {
   switch (action.type) {
     case 'LOAD':
       return { ...action.state, loaded: true };
+
+    case 'SYNC':
+      return { ...state, ...action.partial };
 
     case 'SET_MEAL': {
       const day = state.mealPlan[action.dateKey] ?? {};
@@ -90,8 +96,12 @@ function reducer(state: AppState, action: Action): AppState {
 const Ctx = createContext<{ state: AppState; dispatch: Dispatch<Action> } | null>(null);
 
 export function AppProvider({ children }: { children: ReactNode }) {
+  const { user } = useAuth();
   const [state, dispatch] = useReducer(reducer, INITIAL);
+  const prevUserIdRef   = useRef<string | undefined>(undefined);
+  const supabaseSynced  = useRef(false);
 
+  // Phase 1 — load from AsyncStorage immediately for instant UI
   useEffect(() => {
     (async () => {
       try {
@@ -117,6 +127,56 @@ export function AppProvider({ children }: { children: ReactNode }) {
     })();
   }, []);
 
+  // Phase 2 — sync from Supabase when user logs in/out
+  useEffect(() => {
+    if (!state.loaded) return;
+    const prevId = prevUserIdRef.current;
+    prevUserIdRef.current = user?.id;
+    supabaseSynced.current = false;
+
+    if (!user) {
+      if (prevId !== undefined) {
+        dispatch({ type: 'SYNC', partial: { mealPlan: {}, appointments: [] } });
+      }
+      return;
+    }
+
+    (async () => {
+      const [profileRes, mealsRes, apptsRes] = await Promise.all([
+        supabase.from('profiles').select('*').eq('id', user.id).single(),
+        supabase.from('meal_plans').select('*').eq('user_id', user.id),
+        supabase.from('appointments').select('*').eq('user_id', user.id),
+      ]);
+
+      const partial: Partial<Pick<AppState, 'mealPlan' | 'appointments' | 'allergies' | 'contacts' | 'language'>> = {};
+
+      if (mealsRes.data) {
+        const mealPlan: MealPlan = {};
+        for (const row of mealsRes.data) {
+          if (!mealPlan[row.date_key]) mealPlan[row.date_key] = {};
+          (mealPlan[row.date_key] as any)[row.slot as MealSlot] = row.menu_item_data as MenuItem;
+        }
+        partial.mealPlan = mealPlan;
+      }
+
+      if (apptsRes.data) {
+        partial.appointments = (apptsRes.data as any[])
+          .map(r => ({ id: r.id, dateKey: r.date_key, time: r.time, title: r.title, type: r.type, notes: r.notes }) as Appointment)
+          .sort((a, b) => `${a.dateKey}${a.time}`.localeCompare(`${b.dateKey}${b.time}`));
+      }
+
+      if (profileRes.data) {
+        partial.allergies = profileRes.data.allergies as Allergen[];
+        partial.contacts  = profileRes.data.contacts  as Contact[];
+        partial.language  = profileRes.data.language  as Language;
+      }
+
+      dispatch({ type: 'SYNC', partial });
+      supabaseSynced.current = true;
+    })();
+  }, [user?.id, state.loaded]);
+
+  // Write-through to AsyncStorage on every state change
   useEffect(() => {
     if (!state.loaded) return;
     AsyncStorage.multiSet([
@@ -128,7 +188,85 @@ export function AppProvider({ children }: { children: ReactNode }) {
     ]);
   }, [state]);
 
-  return <Ctx.Provider value={{ state, dispatch }}>{children}</Ctx.Provider>;
+  // Sync profile changes (language, allergies, contacts) to Supabase
+  useEffect(() => {
+    if (!state.loaded || !user || !supabaseSynced.current) return;
+    supabase.from('profiles').upsert({
+      id:         user.id,
+      language:   state.language,
+      allergies:  state.allergies,
+      contacts:   state.contacts,
+      updated_at: new Date().toISOString(),
+    }).then();
+  }, [state.language, state.allergies, state.contacts]);
+
+  // Supabase-aware dispatch — local update is synchronous; DB write is fire-and-forget
+  function syncDispatch(action: Action) {
+    dispatch(action);
+    if (!user) return;
+
+    switch (action.type) {
+      case 'SET_MEAL':
+        supabase.from('meal_plans').upsert({
+          user_id:        user.id,
+          date_key:       action.dateKey,
+          slot:           action.slot,
+          menu_item_data: action.item,
+          updated_at:     new Date().toISOString(),
+        }, { onConflict: 'user_id,date_key,slot' }).then();
+        break;
+
+      case 'CLEAR_SLOT':
+        supabase.from('meal_plans').delete()
+          .eq('user_id', user.id)
+          .eq('date_key', action.dateKey)
+          .eq('slot', action.slot).then();
+        break;
+
+      case 'CLEAR_WEEK':
+        supabase.from('meal_plans').delete()
+          .eq('user_id', user.id)
+          .in('date_key', action.dateKeys).then();
+        break;
+
+      case 'MERGE_PLAN': {
+        const rows = Object.entries(action.plan).flatMap(([dateKey, day]) =>
+          Object.entries(day).map(([slot, item]) => ({
+            user_id:        user.id,
+            date_key:       dateKey,
+            slot,
+            menu_item_data: item,
+            updated_at:     new Date().toISOString(),
+          }))
+        );
+        if (rows.length > 0) {
+          supabase.from('meal_plans').upsert(rows, { onConflict: 'user_id,date_key,slot' }).then();
+        }
+        break;
+      }
+
+      case 'ADD_APPOINTMENT':
+        supabase.from('appointments').upsert({
+          id:         action.appt.id,
+          user_id:    user.id,
+          date_key:   action.appt.dateKey,
+          time:       action.appt.time,
+          title:      action.appt.title,
+          type:       action.appt.type,
+          notes:      action.appt.notes,
+          updated_at: new Date().toISOString(),
+        }).then();
+        break;
+
+      case 'DELETE_APPOINTMENT':
+        supabase.from('appointments').delete()
+          .eq('id', action.id)
+          .eq('user_id', user.id).then();
+        break;
+    }
+  }
+
+  return <Ctx.Provider value={{ state, dispatch: syncDispatch }}>{children}</Ctx.Provider>;
 }
 
 export function useApp() {

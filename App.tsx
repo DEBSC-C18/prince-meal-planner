@@ -3,15 +3,18 @@ import { NavigationContainer } from '@react-navigation/native';
 import * as Haptics from 'expo-haptics';
 import * as Notifications from 'expo-notifications';
 import { StatusBar } from 'expo-status-bar';
-import React, { useEffect } from 'react';
-import { Alert, Linking, Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { ActivityIndicator, Alert, Linking, Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { enableScreens } from 'react-native-screens';
+import { AuthProvider, useAuth } from './src/AuthContext';
 import { AppProvider, useApp } from './src/context';
 import { TRANSLATIONS } from './src/i18n';
 import { AppointmentsScreen } from './src/screens/AppointmentsScreen';
 import { PlannerScreen } from './src/screens/PlannerScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
+import { SignInScreen } from './src/screens/SignInScreen';
+import { SignUpScreen } from './src/screens/SignUpScreen';
 import { TrackerScreen } from './src/screens/TrackerScreen';
 import { C, R } from './src/theme';
 import { dateKey } from './src/utils';
@@ -113,16 +116,16 @@ function CustomTabBar({ state, navigation }: BottomTabBarProps) {
 }
 
 const tb = StyleSheet.create({
-  bar:        { flexDirection: 'row', backgroundColor: C.bg, borderTopWidth: 1, borderColor: C.border, paddingTop: 8 },
-  tab:        { flex: 1, alignItems: 'center', gap: 2 },
-  iconWrap:   { position: 'relative' },
-  icon:       { fontSize: 22, opacity: 0.35 },
-  iconActive: { opacity: 1 },
-  label:      { fontSize: 10, color: C.dim, fontWeight: '600' },
+  bar:         { flexDirection: 'row', backgroundColor: C.bg, borderTopWidth: 1, borderColor: C.border, paddingTop: 8 },
+  tab:         { flex: 1, alignItems: 'center', gap: 2 },
+  iconWrap:    { position: 'relative' },
+  icon:        { fontSize: 22, opacity: 0.35 },
+  iconActive:  { opacity: 1 },
+  label:       { fontSize: 10, color: C.dim, fontWeight: '600' },
   labelActive: { color: C.text },
-  dot:        { width: 4, height: 4, borderRadius: 2, backgroundColor: C.brand },
-  badge:      { position: 'absolute', top: -4, right: -8, backgroundColor: C.brand, borderRadius: 8, minWidth: 16, height: 16, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 3 },
-  badgeTxt:   { color: '#fff', fontSize: 9, fontWeight: '800' },
+  dot:         { width: 4, height: 4, borderRadius: 2, backgroundColor: C.brand },
+  badge:       { position: 'absolute', top: -4, right: -8, backgroundColor: C.brand, borderRadius: 8, minWidth: 16, height: 16, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 3 },
+  badgeTxt:    { color: '#fff', fontSize: 9, fontWeight: '800' },
 });
 
 // ── Notifications ──────────────────────────────────────────────────────────────
@@ -152,7 +155,7 @@ async function scheduleReminderIfNeeded(mealPlan: Record<string, any>) {
   } catch (_) {}
 }
 
-// ── Navigator ──────────────────────────────────────────────────────────────────
+// ── Main navigator ─────────────────────────────────────────────────────────────
 
 const Tab = createBottomTabNavigator();
 
@@ -175,13 +178,47 @@ function AppNavigator() {
   );
 }
 
+// ── Auth-aware root ────────────────────────────────────────────────────────────
+
+function AppRoot() {
+  const { session, loading } = useAuth();
+  const { state } = useApp();
+  const [showSignUp, setShowSignUp] = useState(false);
+
+  if (loading || !state.loaded) {
+    return (
+      <View style={root.splash}>
+        <Text style={root.splashLogo}>🍽</Text>
+        <ActivityIndicator color={C.brand} size="large" style={{ marginTop: 24 }} />
+      </View>
+    );
+  }
+
+  if (!session) {
+    return showSignUp
+      ? <SignUpScreen onSignIn={() => setShowSignUp(false)} />
+      : <SignInScreen onSignUp={() => setShowSignUp(true)} />;
+  }
+
+  return <AppNavigator />;
+}
+
+const root = StyleSheet.create({
+  splash:     { flex: 1, backgroundColor: C.bg, alignItems: 'center', justifyContent: 'center' },
+  splashLogo: { fontSize: 64 },
+});
+
+// ── Entry point ────────────────────────────────────────────────────────────────
+
 export default function App() {
   return (
     <SafeAreaProvider>
-      <AppProvider>
-        <StatusBar style="light" backgroundColor={C.bg} translucent={false} />
-        <AppNavigator />
-      </AppProvider>
+      <AuthProvider>
+        <AppProvider>
+          <StatusBar style="light" backgroundColor={C.bg} translucent={false} />
+          <AppRoot />
+        </AppProvider>
+      </AuthProvider>
     </SafeAreaProvider>
   );
 }

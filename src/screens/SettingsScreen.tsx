@@ -1,6 +1,7 @@
 import * as Contacts from 'expo-contacts';
 import * as Notifications from 'expo-notifications';
 import React, { useState } from 'react';
+import { useAuth } from '../AuthContext';
 import {
   ActivityIndicator,
   Alert,
@@ -233,6 +234,7 @@ const LANGS: Language[] = ['en', 'fr', 'es'];
 
 export function SettingsScreen() {
   const { state, dispatch } = useApp();
+  const { user, signOut } = useAuth();
   const t = TRANSLATIONS[state.language ?? 'en'];
   const [editingContact, setEditingContact] = useState<number | null>(null);
 
@@ -325,6 +327,15 @@ export function SettingsScreen() {
           )}
         </View>
 
+        {/* Account */}
+        <View style={s.section}>
+          <Text style={s.sectionTitle}>Account</Text>
+          {user && <Text style={s.sectionSub}>{user.email}</Text>}
+          <TouchableOpacity style={s.signOutBtn} onPress={signOut}>
+            <Text style={s.signOutTxt}>Sign Out</Text>
+          </TouchableOpacity>
+        </View>
+
         {/* Info cards */}
         <View style={s.infoCard}>
           <Text style={s.infoTitle}>{t.notifTitle}</Text>
@@ -375,6 +386,9 @@ const s = StyleSheet.create({
   debugRow:     { flexDirection: 'row', alignItems: 'center', gap: 12 },
   testNotifBtn: { backgroundColor: '#2A1A00', borderRadius: R.lg, paddingVertical: 14, alignItems: 'center', borderWidth: 1, borderColor: C.gold },
   testNotifTxt: { color: C.gold, fontWeight: '700', fontSize: 14 },
+
+  signOutBtn: { backgroundColor: C.surface2, borderRadius: R.lg, paddingVertical: 14, alignItems: 'center', borderWidth: 1, borderColor: '#5C1A0A' },
+  signOutTxt: { color: C.brand, fontWeight: '700', fontSize: 14 },
 
   infoCard:  { backgroundColor: C.surface, borderRadius: R.lg, padding: 16, gap: 6, borderWidth: 1, borderColor: C.border },
   infoTitle: { color: C.text, fontWeight: '700', fontSize: 15 },

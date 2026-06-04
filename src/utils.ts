@@ -101,7 +101,7 @@ export function proposeWeek(weekDays: Date[], allergies: Allergen[]): MealPlan {
   if (unlocked.length === 0) return {};
 
   // Guarantee fish/meat/veggie each appear at least once in dinner slot
-  const proteins: (Protein | null)[] = shuffle(['fish', 'meat', 'veggie', null, null, null, null]).slice(0, unlocked.length);
+  const proteins = (shuffle(['fish', 'meat', 'veggie', null, null, null, null]) as (Protein | null)[]).slice(0, unlocked.length);
 
   const plan: MealPlan = {};
   unlocked.forEach((day, i) => {
